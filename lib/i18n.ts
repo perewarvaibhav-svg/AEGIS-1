@@ -305,7 +305,7 @@ const DICT: Record<string, Record<string, string>> = {
     'Wind Speed': 'കാറ്റിന്റെ വേഗത',
     'Flood': 'വെള്ളപ്പൊക്കം',
     'Cyclone': 'ചുഴലിക്കാറ്റ്',
-    'Seismic': 'ഭൂകമ്പം',
+    'Seismic': 'ഭ���കമ്പം',
     'LIVE DATA': 'തത്സമയ ഡാറ്റ',
     'Feels Like': 'അനുഭവപ്പെടുന്നത്',
     'Pressure': 'മർദ്ദം',
@@ -607,25 +607,63 @@ export function t(text: string, langCode: string): string {
 // Track in-flight requests to avoid duplicate fetches
 const inFlight = new Set<string>()
 
+// Batch queue for efficient server-side translation
+let batchQueue: { text: string; langCode: string; resolve: (v: string) => void }[] = []
+let batchTimer: ReturnType<typeof setTimeout> | null = null
+
+function flushBatch() {
+  if (batchQueue.length === 0) return
+  const items = [...batchQueue]
+  batchQueue = []
+  batchTimer = null
+
+  // Group by langCode
+  const groups = new Map<string, typeof items>()
+  for (const item of items) {
+    const group = groups.get(item.langCode) || []
+    group.push(item)
+    groups.set(item.langCode, group)
+  }
+
+  for (const [langCode, groupItems] of groups) {
+    const texts = groupItems.map((i) => i.text)
+    fetch('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texts, targetLang: langCode }),
+      signal: AbortSignal.timeout(8000),
+    })
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => {
+        if (data?.translations) {
+          for (const item of groupItems) {
+            const translated = data.translations[item.text] || item.text
+            const ck = getCacheKey(langCode, item.text)
+            memCache.set(ck, translated)
+            writeLSCache(ck, translated)
+            item.resolve(translated)
+          }
+        } else {
+          for (const item of groupItems) item.resolve(item.text)
+        }
+      })
+      .catch(() => {
+        for (const item of groupItems) item.resolve(item.text)
+      })
+  }
+}
+
 async function fetchAndCache(text: string, langCode: string): Promise<string> {
   const ck = getCacheKey(langCode, text)
   if (inFlight.has(ck)) return text
 
   inFlight.add(ck)
-  try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${langCode}&dt=t&q=${encodeURIComponent(text)}`
-    const res = await fetch(url, { signal: AbortSignal.timeout(4000) })
-    if (!res.ok) return text
-    const data = await res.json()
-    const translated: string = data?.[0]?.map((s: [string]) => s[0]).join('') || text
-    memCache.set(ck, translated)
-    writeLSCache(ck, translated)
-    return translated
-  } catch {
-    return text
-  } finally {
-    inFlight.delete(ck)
-  }
+  return new Promise<string>((resolve) => {
+    batchQueue.push({ text, langCode, resolve: (v) => { inFlight.delete(ck); resolve(v) } })
+    if (!batchTimer) {
+      batchTimer = setTimeout(flushBatch, 100) // Batch within 100ms
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -710,11 +748,18 @@ export function getLanguageName(code: string): string {
 
 export async function detectLanguage(text: string): Promise<string> {
   if (!text || text.length < 3) return 'en'
+  // Simple heuristic: check if text contains non-ASCII characters
+  const hasNonAscii = /[^\x00-\x7F]/.test(text)
+  if (!hasNonAscii) return 'en'
+  // For non-English text, try to detect via translation API
   try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(text.slice(0, 200))}`
-    const res = await fetch(url, { signal: AbortSignal.timeout(4000) })
-    if (!res.ok) return 'en'
-    const data = await res.json()
-    return data?.[2] || 'en'
-  } catch { return 'en' }
+    const res = await fetch('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texts: [text.slice(0, 100)], targetLang: 'en' }),
+      signal: AbortSignal.timeout(5000),
+    })
+    if (res.ok) return 'auto'
+  } catch { /* ignore */ }
+  return 'en'
 }

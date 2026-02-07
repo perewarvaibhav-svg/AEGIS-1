@@ -27,6 +27,7 @@ import { CasualtyProjections } from '@/components/aegis/casualty-projections'
 import { AiChat } from '@/components/aegis/ai-chat'
 import { RiskAnalytics } from '@/components/aegis/risk-analytics'
 import { PredictionReviewPanel } from '@/components/aegis/prediction-review'
+import { SafetyProtocols } from '@/components/aegis/safety-protocols'
 import { AnimatedBackground } from '@/components/aegis/animated-background'
 import {
   Activity,
@@ -43,7 +44,7 @@ import {
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json())
 
-type TabId = 'overview' | 'forecast' | 'chat' | 'map' | 'cascade' | 'analytics' | 'review'
+type TabId = 'overview' | 'forecast' | 'chat' | 'map' | 'cascade' | 'analytics' | 'review' | 'safety'
 
 const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string }[] = [
   { id: 'overview', label: 'Overview', icon: Activity },
@@ -51,8 +52,9 @@ const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: 
   { id: 'forecast', label: 'Forecast', icon: BarChart3 },
   { id: 'map', label: 'Threat Map', icon: Map },
   { id: 'cascade', label: 'Cascade', icon: Layers },
+  { id: 'safety', label: 'Safety', icon: Shield, badge: 'SOS' },
   { id: 'review', label: 'Reviews', icon: ClipboardCheck, badge: 'ML' },
-  { id: 'chat', label: 'Aegis-1', icon: MessageSquare, badge: 'NLP' },
+  { id: 'chat', label: 'Aegis-1', icon: MessageSquare, badge: 'RAG' },
 ]
 
 export default function MissionControlPage() {
@@ -74,10 +76,18 @@ export default function MissionControlPage() {
     { refreshInterval: 300000, revalidateOnFocus: false }
   )
 
+  const { data: fireData } = useSWR(
+    mission.locked ? `/api/fires?lat=${mission.lat}&lon=${mission.lon}` : null,
+    fetcher,
+    { refreshInterval: 300000, revalidateOnFocus: false }
+  )
+
   useEffect(() => {
     if (!mission.locked || !weatherData || !seismicData) return
 
-    const fires = { count: Math.floor(Math.random() * 5), points: [], status: 'DEMO' as const }
+    const fires = fireData
+      ? { count: fireData.count || 0, points: fireData.points || [], status: (fireData.status || 'DEMO') as 'LIVE' | 'DEMO' | 'FALLBACK' }
+      : { count: 0, points: [], status: 'DEMO' as const }
 
     // Apply ML calibration factors from user review feedback
     const calibration = getAllCalibrationFactors()
@@ -114,7 +124,7 @@ export default function MissionControlPage() {
       strategicForecast,
       tacticalTimeline,
     }))
-  }, [weatherData, seismicData, mission.locked, mission.lat, mission.lon])
+  }, [weatherData, seismicData, fireData, mission.locked, mission.lat, mission.lon])
 
   const handleLock = useCallback((data: { city: string; lat: number; lon: number; role: string; linkedDevice?: { phone: string; countryCode: string; linked: boolean }; language?: string; languageRegion?: 'india' | 'global' }) => {
     setBootSequence(true)
@@ -354,6 +364,13 @@ export default function MissionControlPage() {
               </div>
             )}
 
+            {/* SAFETY TAB (Protocols + Kit + Emergency + SOS + Offline Bridge) */}
+            {activeTab === 'safety' && (
+              <div className="animate-float-up">
+                <SafetyProtocols mission={mission} />
+              </div>
+            )}
+
             {/* PREDICTION REVIEW TAB (WhereIsMyTrain-style ML feedback) */}
             {activeTab === 'review' && (
               <PredictionReviewPanel
@@ -383,11 +400,12 @@ export default function MissionControlPage() {
       {/* Footer */}
       <footer className="glass border-t border-border/20 py-2 px-4">
         <div className="flex items-center justify-between text-[9px] font-mono text-muted-foreground/60">
-          <span>AEGIS SENTINEL v4.0 | ML-DRIVEN DISASTER INTELLIGENCE | NLP ENGINE ACTIVE</span>
+          <span>AEGIS SENTINEL v4.1 | ML + RAG DISASTER INTELLIGENCE | NLP ENGINE ACTIVE</span>
           <span>
             {mission.weather?.status === 'LIVE' ? t('LIVE DATA', lang) : mission.weather?.status === 'FALLBACK' ? 'FALLBACK DATA' : 'DEMO DATA'} |{' '}
             {mission.seismic?.status === 'LIVE' ? 'USGS LIVE' : 'USGS CACHE'} |{' '}
-            ML CALIBRATION ON
+            {mission.fires?.status === 'LIVE' ? 'FIRMS LIVE' : 'FIRMS DEMO'} |{' '}
+            RAG + ML CALIBRATION ON
           </span>
         </div>
       </footer>

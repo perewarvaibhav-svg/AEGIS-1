@@ -10,6 +10,25 @@ const MODEL_CHAIN = [
   'openai/gpt-4o',
 ]
 
+// RAG retrieval helper
+async function retrieveRAGContext(query: string, missionContext: string, baseUrl: string): Promise<string> {
+  try {
+    const res = await fetch(`${baseUrl}/api/rag`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, missionContext }),
+      signal: AbortSignal.timeout(10000),
+    })
+    if (res.ok) {
+      const data = await res.json()
+      return data.ragContext || ''
+    }
+  } catch (err) {
+    console.error('[Chat] RAG retrieval failed:', err)
+  }
+  return ''
+}
+
 export async function POST(req: Request) {
   const {
     messages,
@@ -20,6 +39,23 @@ export async function POST(req: Request) {
     context?: string
     nlpIntents?: Array<{ id: string; confidence: number }>
   } = await req.json()
+
+  // Extract user query for RAG
+  const lastMessage = messages[messages.length - 1]
+  const userQuery = lastMessage?.parts
+    ?.filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .map((p) => p.text)
+    .join('') || ''
+
+  // Perform RAG retrieval using Hugging Face embeddings
+  const baseUrl = req.headers.get('origin') || req.headers.get('x-forwarded-host')
+    ? `https://${req.headers.get('x-forwarded-host') || req.headers.get('host')}`
+    : 'http://localhost:3000'
+  
+  let ragContext = ''
+  if (userQuery.length > 5) {
+    ragContext = await retrieveRAGContext(userQuery, context || '', baseUrl)
+  }
 
   // Build intent awareness into the system prompt
   const intentContext =
@@ -32,6 +68,8 @@ export async function POST(req: Request) {
 MISSION CONTEXT (LIVE TELEMETRY):
 ${context || 'No active mission context. Provide general disaster safety guidance.'}
 ${intentContext}
+
+${ragContext ? `\nRAG KNOWLEDGE BASE CONTEXT:\n${ragContext}\n` : ''}
 
 YOUR CAPABILITIES:
 - Risk Analysis: Deep probability-weighted multi-vector threat scoring
@@ -49,7 +87,7 @@ YOUR CAPABILITIES:
 - Prediction Review: Explain the ML feedback loop when asked about prediction accuracy
 
 RESPONSE GUIDELINES:
-1. Ground analysis in live telemetry data above
+1. Ground analysis in live telemetry data and retrieved knowledge base entries above
 2. Structure responses with clear headings using **bold** markers
 3. Use numbered lists for action items
 4. Use "CRITICAL:" for life-threatening info, "ACTION:" for steps, "NOTE:" for caveats
@@ -59,7 +97,8 @@ RESPONSE GUIDELINES:
 8. For SOS content, format as ready-to-share blocks
 9. For protocols, organize by priority tier (Immediate / Short-term / Sustained)
 10. For forecasts, use time windows (Next 6h, 6-24h, 24-72h, 7-day)
-11. Explain the WHY behind recommendations`
+11. Explain the WHY behind recommendations
+12. When RAG knowledge is available, cite it to provide evidence-based guidance`
 
   // Define tools for structured outputs
   const aiTools = {
@@ -159,7 +198,6 @@ RESPONSE GUIDELINES:
 
   for (const model of MODEL_CHAIN) {
     try {
-      console.log(`[v0] Attempting model: ${model}`)
       const result = streamText({
         model,
         system: systemPrompt,
@@ -169,55 +207,27 @@ RESPONSE GUIDELINES:
         maxOutputTokens: 4096,
       })
 
-      console.log(`[v0] Model ${model} stream created successfully`)
       return result.toUIMessageStreamResponse({ originalMessages: messages })
     } catch (err) {
-      console.error(`[v0] Model ${model} failed at init:`, err)
+      console.error(`[Aegis] Model ${model} failed:`, err)
       continue
     }
   }
 
-  // All models failed -- generate a synthetic response using a proper stream
+  // All models failed - return a plain text response (no streaming protocol needed)
   console.error('[Aegis] All LLM models failed, returning synthetic response')
   const syntheticText = generateSyntheticResponse(messages, context)
 
-  // Build a proper UIMessage-compatible SSE stream that DefaultChatTransport can parse
-  const encoder = new TextEncoder()
-  const stream = new ReadableStream({
-    start(controller) {
-      // Send message start
-      controller.enqueue(
-        encoder.encode(
-          `0:${JSON.stringify({ id: `synth-${Date.now()}`, role: 'assistant' })}\n`,
-        ),
-      )
-      // Send text content as data stream protocol text parts
-      // Format: 0:"text chunk"\n (data stream protocol v2)
-      const chunks = syntheticText.match(/.{1,50}/g) || [syntheticText]
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(`0:${JSON.stringify(chunk)}\n`))
-      }
-      // Send finish
-      controller.enqueue(
-        encoder.encode(
-          `e:${JSON.stringify({ finishReason: 'stop', usage: { promptTokens: 0, completionTokens: syntheticText.length } })}\n`,
-        ),
-      )
-      controller.enqueue(
-        encoder.encode(
-          `d:${JSON.stringify({ finishReason: 'stop', usage: { promptTokens: 0, completionTokens: syntheticText.length } })}\n`,
-        ),
-      )
-      controller.close()
+  return new Response(
+    JSON.stringify({
+      role: 'assistant',
+      content: syntheticText,
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
     },
-  })
-
-  return new Response(stream, {
-    headers: {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'X-Vercel-AI-Data-Stream': 'v1',
-    },
-  })
+  )
 }
 
 // Synthetic response engine (used when all LLM providers are unavailable)

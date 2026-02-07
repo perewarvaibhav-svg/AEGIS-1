@@ -246,10 +246,13 @@ Emergency ID: ${mission.emergencyId}`
         <div className="flex-1 min-w-0">
           <p className="text-sm font-semibold text-foreground">Aegis-1 Intelligence</p>
           <p className="text-[10px] text-muted-foreground font-mono truncate">
-            {isStreaming ? 'Processing...' : 'All modules available -- select a feature or type a query'}
+            {isStreaming ? 'Processing...' : 'RAG-enhanced | All modules available -- select a feature or type a query'}
           </p>
         </div>
-        <Sparkles className="h-4 w-4 text-primary/60 animate-pulse" />
+        <div className="flex items-center gap-1.5">
+          <span className="text-[8px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-mono">RAG</span>
+          <Sparkles className="h-4 w-4 text-primary/60 animate-pulse" />
+        </div>
       </div>
 
       {/* Messages */}
